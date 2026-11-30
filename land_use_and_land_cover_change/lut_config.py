@@ -21,8 +21,10 @@ pftdir = f"{datadir}/ESA-CCI"  # directory of ESA_CCI LC file
 odir = f"{lut_output_dir}/LUCAS_LUC"  # directory that stores original GLOBCOVER files
 scriptsdir = "scripts"
 luhdir = f"{datadir}/LUH_V2"  # directory that stores output files from SAGA
-mcgdir = f"{datadir}/MCGRATH"  # directory of McGrath forest fraction file, dataset not publicly available
+mcgdir = f"{datadir}/MCGRATH"  # default directory of McGrath forest fraction file, dataset not publicly available
 plotdir = "plots"
+
+zenodo_url = "https://zenodo.org/records/14981619"
 
 # define CWT for LUH v2 states
 URB = ["urban"]  # urban
@@ -60,7 +62,6 @@ PFT_ConDec = "var806"
 
 oname = "LUCAS_LUC7_LANDMATE_LUH2"
 lcd = "LSM"  # version of ESA-file
-mcg = "combined_species_mtc"  # name of McGrath file
 vers = "v2.0.7"  # version of the model
 
 # LUT expects data in the same format as the LANDMATE data (see https://doi.org/10.26050/WDCC/LM_PFT_GLOB_v1.2), i.e., there is one variable, usually called landCoverFrac, with three dimensions (lon, lat, pft_class) containing the land use fractions

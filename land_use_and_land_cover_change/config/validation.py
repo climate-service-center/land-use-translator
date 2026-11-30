@@ -3,7 +3,7 @@ import os
 import xarray as xr
 from cdo import Cdo
 from cerberus import Validator
-from lut_config import datadir, mcg, scenario_dict, scriptsdir, tf_file_syear, th_file_syear
+from lut_config import datadir, scenario_dict, scriptsdir, tf_file_syear, th_file_syear, zenodo_url
 
 cdo = Cdo()
 
@@ -54,19 +54,14 @@ schema = {
     "path_file_manag": {"type": "string", "nullable": True},
     "path_file_addtree": {"type": "string", "nullable": True},
     "path_file_lc_in": {"type": "string", "nullable": True},
-    "path_file_backgra_global": {"type": "string", "nullable": True},
-    "path_file_backshr_global": {"type": "string", "nullable": True},
-    "path_file_backfor_global": {"type": "string", "nullable": True},
-    "path_file_backurb_global": {"type": "string", "nullable": True},
-    "path_file_backcro_global": {"type": "string", "nullable": True},
     "path_file_backgra": {"type": "string", "nullable": True},
     "path_file_backshr": {"type": "string", "nullable": True},
     "path_file_backfor": {"type": "string", "nullable": True},
     "path_file_backurb": {"type": "string", "nullable": True},
     "path_file_backcro": {"type": "string", "nullable": True},
+    "path_file_mcgrath": {"type": "string", "nullable": True},
     "path_file_lsm": {"type": "string", "nullable": True},
     "coords": {"type": "string", "nullable": True},
-    "coords_lc_in": {"type": "string", "nullable": True},
 }
 
 
@@ -98,14 +93,13 @@ def validate_config(config) -> None:
             raise ValueError("Mcgrath year (mcgrath_eyear) must be equal or smaller than ending year (eyear)")
         if config.mcgrath_eyear < config.syear:
             raise ValueError("Mcgrath year (mcgrath_eyear) must be equal or bigger than starting year (syear)")
-    for crds in [config.coords, config.coords_lc_in]:
-        if crds:
-            if len(crds.split(",")) != 4:
-                raise ValueError("Coordinates must given as 4 values (lonmin,lonmax,latmin,latmax) separated by commas")
-            try:
-                [float(crds.split(",")[i]) for i in range(4)]
-            except ValueError:
-                raise ValueError("Coordinates must be given as float values")
+    if config.coords:
+        if len(config.coords.split(",")) != 4:
+            raise ValueError("Coordinates must given as 4 values (lonmin,lonmax,latmin,latmax) separated by commas")
+        try:
+            [float(config.coords.split(",")[i]) for i in range(4)]
+        except ValueError:
+            raise ValueError("Coordinates must be given as float values")
     if not isinstance(config.n_jobs, int) or config.n_jobs < -1 or config.n_jobs == 0:
         raise ValueError(
             "Number of jobs (n_jobs) must be an integer greater than or equal to -1 and different from 0. The number -1 means using all available cores, 1 means using a single core, and any positive integer specifies the number of cores to use."
@@ -146,6 +140,13 @@ def validate_path(file, datadir=None, add_message=""):
 
 def validate_main_files(namelist, config):
     # IT MIGHT BE SIMPLIFIED AND INCLUDED JUST IN THE INIT FUNCTION OF LUT
+    back_prefixes = {
+        "F_BACKGRA": ("path_file_backgra", "GRAB"),
+        "F_BACKSHR": ("path_file_backshr", "SHRB"),
+        "F_BACKFOR": ("path_file_backfor", "FORB"),
+        "F_BACKCRO": ("path_file_backcro", "CROB"),
+        "F_BACKURB": ("path_file_backurb", "URBB"),
+    }
     for key, value in namelist.items():
         # checking if files exist
         if key == "F_GRID":
@@ -154,9 +155,32 @@ def validate_main_files(namelist, config):
             validate_path(value)
             validate_variable(value, config.pfts_file_var)
             validate_dimensions(value, config, type=2)
-        if key.startswith("F_GLOBAL_BACK") and config.backgrd:
-            validate_path(value)
-            validate_dimensions(value, config, type=2)
+        if config.backgrd and key.startswith("F_BACK"):
+            # this validation only takes place if in the yaml config file background is set to true.
+
+            # F_BACK* files are prepared by func_prepare_backgr_files, which subsets/remaps a
+            # user-provided source file to the region of interest and target resolution, or falls back
+            # to the default global background file (always available at 0.1 deg resolution, i.e. "reg01")
+            # if no (sufficient) user-provided file is given. Here we only check that a usable source is
+            # available: either the user-provided file exists, or - if not provided - the default global
+            # background file is present on disk. Always given that config.backgrd is True.
+
+            # value in namelist always set, either to the file provided by the user or to the default path
+            # but variable "provided_file" gets the path from the config where config_attr can be set to null (no user-provided background file)
+            config_attr, prefix = back_prefixes[key]
+
+            # if a user-provided background file exists, validate its path (if-case)
+            if getattr(config, config_attr, None): 
+                validate_path(value)
+            else: # if no user-provided background file exists, validate the default global background file (else-case)
+                validate_path(
+                    value,
+                    None,
+                    add_message=(
+                        f"Default global background file is missing. Please download the required "
+                        f"background files from {zenodo_url} and place them in {datadir}."
+                    ),
+                )
         if config.path_file_lsm:
             validate_path(config.path_file_lsm)
             validate_dimensions(config.path_file_lsm, config)
@@ -191,9 +215,8 @@ def validate_main_files(namelist, config):
             else config.path_file_manag
         )
     if config.prepare_mcgrath:
-        ifile = f"{mcg}_{config.syear}_{config.mcgrath_eyear}.nc"
         validate_path(
-            ifile, datadir, add_message="Consider adding the missing file or unable option 'prepare_mcgrath'."
+            namelist["F_MCGRATH"], datadir, add_message="Consider adding the missing file or unable option 'prepare_mcgrath'."
         )
     if config.prepare_luh2_data:
         validate_path(tfile, datadir)
@@ -209,13 +232,9 @@ def validate_main_files(namelist, config):
 
 
 def validate_mcgrath_prepared_files(namelist, config):
-    for key, value in namelist.items():
-        if key == "F_MCGRATH":
-            validate_path(
-                value,
-                add_message="Consider enabling the option 'prepare_mcgrath' to prepare the missing file or unable 'mcgrath'.",
-            )
-            validate_dimensions(value, config)
+    # Validate that the MCGRATH prepared file exists and has correct dimensions.
+    validate_path(namelist["F_MCGRATH"], add_message="Consider enabling the option 'prepare_mcgrath' to prepare the missing file or unable 'mcgrath'.")
+    validate_dimensions(namelist["F_MCGRATH"], config)
 
 
 def validate_prepared_files(namelist, config):
@@ -226,7 +245,6 @@ def validate_prepared_files(namelist, config):
         elif (
             key not in ["F_IRRI_IN", "F_ADDTREE", "F_MCGRATH", "F_LC_OUT", "F_LC_IN"]
             and not key.startswith("F_BACK")
-            and not key.startswith("F_GLOBAL")
         ):
             validate_path(
                 value, add_message="Consider enabling the option 'prepare_luh2_data' to prepare the missing file."
@@ -236,11 +254,11 @@ def validate_prepared_files(namelist, config):
         if (
             key not in ["F_IRRI_IN", "F_ADDTREE", "F_MCGRATH", "F_GRID", "F_LC_OUT", "F_LC_IN"]
             and not key.startswith("F_BACK")
-            and not key.startswith("F_GLOBAL")
         ):
             validate_dimensions(value, config)
 
         if config.backgrd and key.startswith("F_BACK"):
+            validate_path(value)
             validate_dimensions(value, config)
 
         if config.addtree and key == "F_ADDTREE":

@@ -1,0 +1,40 @@
+# Input Parameters to apply the land use translator to LANDMATE global 10km data
+
+# LUT configuration
+region : "Global" # region name ("Australasia", "Europe", "Germany", "Global", "NorthAmerica", "WestAfrica")
+forward : False # forward (True) or backward (False) simulation
+backgrd : True # background
+mcgrath : False # mcgrath, only for historical scenario
+addtree : False # addtree, only for future scenarios
+irri : True # irrigation
+syear : 1950 # start year
+eyear : 2015 # end year
+mcgrath_eyear : 2010 # end year of mcgrath file (in case that its different from eyear)
+npfts : 16 # number of PFTs # TODO: can we derive information from input file?
+xsize : 3600 # xsize of the region # TODO: can we derive information from input file?
+ysize : 1800 # ysize of the region # TODO: can we derive information from input file?
+n_jobs : 16 # number of parallel jobs to run (-1 means using all available cores, 1 means using a single core, and any positive integer specifies the number of cores to use)
+
+# LUH2 prepare data configuration
+prepare_luh2_data: True # prepare LUH2 data
+prepare_mcgrath: False # prepare mcgrath data
+remap : "bilinear" # remapping method ("bilinear", "con2")
+scenario : "historical" # scenario name ("historical", "historical_high", "historical_low", "rcp19", "rcp26", "rcp34", "rcp45","rcp60", "rcp70", "rcp85")
+grid : 0.1 # resolution in degrees
+coords : null # region coordinates like "6,15.5,46.4,55.45" (lonmin,lonmax,latmin,latmax)
+
+# Optional file paths
+path_file_trans: "${LUT_DATA_DIR}/data/LUH_V2/luh2_v2h/transitions.nc" # file path to transitions file
+path_file_states: "${LUT_DATA_DIR}/data/LUH_V2/luh2_v2h/states.nc" # file path to state file
+path_file_manag: "${LUT_DATA_DIR}/data/LUH_V2/luh2_v2h/management.nc" # file path to management file
+path_file_addtree: null # file path to addtree file
+path_file_lc_in : "${DATA_DIR}/LANDMATE/LANDMATE_PFT_v1.2_Global_0.1deg/LANDMATE_PFT_v1.2_reg01_Global_2015.nc" # file path to PFT file
+path_file_backgra : "${LUT_DATA_DIR}/data/backgrd_files/GRAB_ESACCI-LC-L4-LCCS-Map-300m-P1Y-2015-v2.0.7_aggregated_v12.nc" # file path to background grassland file from which the corresponding region is extracted.
+path_file_backshr : "${LUT_DATA_DIR}/data/backgrd_files/SHRB_ESACCI-LC-L4-LCCS-Map-300m-P1Y-2015-v2.0.7_aggregated_v12.nc" # file path to background shrub file from which the corresponding region is extracted.
+path_file_backfor : "${LUT_DATA_DIR}/data/backgrd_files/FORB_ESACCI-LC-L4-LCCS-Map-300m-P1Y-2015-v2.0.7_aggregated_v12.nc" # file path to background forest file from which the corresponding region is extracted.
+path_file_backcro : "${LUT_DATA_DIR}/data/backgrd_files/CROB_ESACCI-LC-L4-LCCS-Map-300m-P1Y-2015-v2.0.7_aggregated_v12.nc" # file path to background cropland file from which the corresponding region is extracted.
+path_file_backurb : "${LUT_DATA_DIR}/data/backgrd_files/URBB_ESACCI-LC-L4-LCCS-Map-300m-P1Y-2015-v2.0.7_aggregated_v12.nc" # file path to background urban file from which the corresponding region is extracted.
+path_file_mcgrath : null # file path to McGrath forest fraction file, only for historical scenario
+path_file_lsm : null # file path to LSM file
+rcm_lsm_var : "BLA" # variable name in the LSM file
+pfts_file_var : "landCoverFrac" # variable name in the PFT file

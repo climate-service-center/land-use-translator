@@ -21,10 +21,7 @@ def create_backgr_vars(nr_var, num_init):
     vars_list = ""
     for i in range(nr_var):
         num = i + num_init
-        if len(str(num)) > 1:
-            var_name = f"var8{num}"
-        else:
-            var_name = f"var80{num}"
+        var_name = f"var{800 + num}"
         if i > 0:
             vars_list += "," + var_name
         else:
@@ -59,16 +56,3 @@ def get_git_info_str(repo_path=None):
     git_info_str += f"Current land-use-translator git commit: {git_info['lut']['commit']}\n"
 
     return git_info_str
-
-
-def get_repo_root() -> str:
-    """
-    Return the absolute path to the repository root.
-    """
-    # land-use-translator repository
-    # use the path of the current file to get the path to the repository root
-    repo_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    lut_repo = git.Repo(path=repo_path, search_parent_directories=True)
-
-    # Return the root from the repository
-    return lut_repo.working_tree_dir

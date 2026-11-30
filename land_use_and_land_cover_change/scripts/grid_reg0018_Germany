@@ -1,0 +1,17 @@
+#
+# gridID 1
+#
+gridtype  = lonlat
+gridsize  = 261360
+xsize     = 528
+ysize     = 495
+xname     = lon
+xlongname = "longitude"
+xunits    = "degrees_east"
+yname     = lat
+ylongname = "latitude"
+yunits    = "degrees_north"
+xfirst    = 6.00599999999999
+xinc      = 0.018
+yfirst    = 46.502
+yinc      = 0.018
