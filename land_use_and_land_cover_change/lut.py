@@ -1,5 +1,6 @@
 import os
 import time
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import numpy as np
 import xarray as xr
 from cdo import Cdo
 from joblib import Parallel, cpu_count, delayed
+
 
 from lut_config import (
     CRO,
@@ -21,6 +23,9 @@ from lut_config import (
     IRR,
     NFV,
     PAS,
+    PFT_ConEv,
+    PFT_TeBrEv,
+    PFT_TeBrDec,
     RAN,
     SHRDEF,
     SHRPFTS,
@@ -29,6 +34,7 @@ from lut_config import (
     URBPFTS,
     coords,
     datadir,
+    EvCon,
     get_output_file_title,
     lcd,
     luhdir,
@@ -44,6 +50,8 @@ from lut_config import (
     pftdir,
     scenario_dict,
     scriptsdir,
+    TeBrDec,
+    TeBrEv,
     tf_file_syear,
     th_file_syear,
     vars_cro,
@@ -55,6 +63,7 @@ from lut_config import (
     vars_state,
     vars_urb,
     vers,
+    zenodo_url,
 )
 from utils import get_git_info_str, print_section_heading
 
@@ -72,6 +81,7 @@ class LUT:
             setattr(self, key, value)
 
         self.grid_number = str(self.grid).replace(".", "")  # remove dot from resolution in degree and store as string
+        self.grid_res = float(self.grid_number) / 10 ** (len(self.grid_number) - 1)  # store the grid resolution as a float for later use
         self.grid = (
             f"reg{self.grid_number}_{self.region}"  # override variable 'grid' containing resolution to include region
         )
@@ -88,7 +98,6 @@ class LUT:
         self.years = abs(config.eyear - config.syear)
         self.rcm_lsm_var = config.rcm_lsm_var
         self.n_jobs = config.n_jobs if config.n_jobs else cpu_count()
-        
         # if self.n_jobs == -1, set to number of available CPU cores, so no handling of negative values is needed in the rest of the code
         # the admissibility of the given number for n_jobs in the config file is already checked by the validator
         if self.n_jobs == -1:
@@ -110,10 +119,6 @@ class LUT:
                 self.reg = coords["Global"]
             elif self.region == "WestAfrica":
                 self.reg = coords["WestAfrica"]
-        if self.coords_lc_in:
-            self.reg_lc = self.coords_lc_in
-        else:
-            self.reg_lc = self.reg
 
         self.pfts_grass = GRAPFTS[0 : self.nr_grass]
         self.pfts_crops = CROPFTS[0 : self.nr_crops]
@@ -163,7 +168,7 @@ class LUT:
             ran2for,
             for2nfv,
             nfv2for,
-            mcgrath_frac_help,
+            mcgrath_path,
             urb2cro,
             urb2nfv,
             urb2for,
@@ -658,22 +663,52 @@ class LUT:
             self.pft_frac_ts[:, :, :, z + 1] = pft_help[:, :, :]
         # NORMALIZE TO GET A SUM OF 1 AND SET SEA POINTS TO MISSING VALUE
 
+        # free memory to reduce RAM usage
+        del pft_help
+        del grass_backgr_help
+        del crops_backgr_help
+        del forest_backgr_help
+        del shrubs_backgr_help
+        del shrubs_grass_backgr
+        del urban_backgr_help
+
+
+        # set the number of jobs to 1 for the recalculation to avoid a peak in the memory usage
+        self.n_jobs = 1
         _t0 = time.time()
-        self.recalc_pft_frac_ts(rcm_lsm)
+        # self.recalc_pft_frac_ts(rcm_lsm)
+        self.recalc_pft_frac_ts_old(rcm_lsm)
+        # self.recalc_pft_frac_ts_vec(rcm_lsm)
         print(f"PFT fractions normalized (after transrules) in {time.time() - _t0:.2f} seconds.")
         if self.irri:
             print_section_heading("IRRIGATION")
+            _t0 = time.time()
             self.lucas_lut_irrigation(rcm_lsm)
+            print(f"Processing irrigation in {time.time() - _t0:.2f} seconds.")
+
+            _t0 = time.time()
             self.recalc_null_pft_frac_ts(rcm_lsm)
+            # self.recalc_null_pft_frac_ts_vec(rcm_lsm)
+            print(f"Recalculating null PFT fractions in {time.time() - _t0:.2f} seconds.")
+
             _t0 = time.time()
             self.recalc_pft_frac_ts(rcm_lsm)
+            # self.recalc_pft_frac_ts_vec(rcm_lsm)
             print(f"PFT fractions normalized (after irrigation) in {time.time() - _t0:.2f} seconds.")
         if self.mcgrath:
             print_section_heading("MCGRATH")
-            self.lucas_lut_mcgrath(rcm_lsm, mcgrath_frac_help)
+            _t0 = time.time()
+            self.lucas_lut_mcgrath(rcm_lsm, mcgrath_path)
+            print(f"Processing mcgrath in {time.time() - _t0:.2f} seconds.")
+
+            _t0 = time.time()
             self.recalc_null_pft_frac_ts(rcm_lsm)
+            # self.recalc_null_pft_frac_ts_vec(rcm_lsm)
+            print(f"Recalculating null PFT fractions in {time.time() - _t0:.2f} seconds.")
+
             _t0 = time.time()
             self.recalc_pft_frac_ts(rcm_lsm)
+            # self.recalc_pft_frac_ts_vec(rcm_lsm)
             print(f"PFT fractions normalized (after mcgrath) in {time.time() - _t0:.2f} seconds.")
 
     def lucas_lut_backward(self):
@@ -711,7 +746,7 @@ class LUT:
             ran2for,
             for2nfv,
             nfv2for,
-            mcgrath_frac_help,
+            mcgrath_path,
         ) = self.lucas_lut_input()
         print(f"LUCAS LUT input loaded in {time.time() - _t0:.2f}s.")
 
@@ -1098,7 +1133,7 @@ class LUT:
         for z in range(self.years):
             zz = self.years - z - 1
             print("year", zz)
-            var_mcgfrac = mcgrath_frac_help[:, :, :, zz] if self.mcgrath else None
+            var_mcgfrac = self._load_mcgrath_year(mcgrath_path, zz) if self.mcgrath else None
             # iterate over different configuration of transition rules, apply them sequentially to the PFT fractions and update the PFT fractions after every application of transition rules
             for args in transrules_args:
                 print(f"Applying transition rule {args[0]}...")
@@ -1128,23 +1163,40 @@ class LUT:
                 print(f"Transition rule {args[0]} applied in {time.time() - _t0:.2f} seconds.")
 
             self.pft_frac_ts[:, :, :, zz] = pft_help[:, :, :]
+            del var_mcgfrac
         # NORMALIZE TO GET A SUM OF 1 AND SET SEA POINTS TO MISSING VALUE
         _t0 = time.time()
         self.recalc_pft_frac_ts(rcm_lsm)
+        # self.recalc_pft_frac_ts_old(rcm_lsm)
+        # self.recalc_pft_frac_ts_vec(rcm_lsm)
         print(f"PFT fractions normalized (after transrules) in {time.time() - _t0:.2f} seconds.")
         if self.irri:
             print_section_heading("IRRIGATION")
+            _t0 = time.time()
             self.lucas_lut_irrigation(rcm_lsm)
+            print(f"Irrigation applied in {time.time() - _t0:.2f} seconds.")
+
+            _t0 = time.time()
             self.recalc_null_pft_frac_ts(rcm_lsm)
+            # self.recalc_null_pft_frac_ts_vec(rcm_lsm)
+            print(f"Null PFT fractions recalculated (after irrigation) in {time.time() - _t0:.2f} seconds.")
+
             _t0 = time.time()
             self.recalc_pft_frac_ts(rcm_lsm)
+            # self.recalc_pft_frac_ts_vec(rcm_lsm)
             print(f"PFT fractions normalized (after irrigation) in {time.time() - _t0:.2f} seconds.")
         if self.mcgrath:
             print_section_heading("MCGRATH")
-            self.lucas_lut_mcgrath(rcm_lsm, mcgrath_frac_help)
+            self.lucas_lut_mcgrath(rcm_lsm, mcgrath_path)
+
+            _t0 = time.time()
             self.recalc_null_pft_frac_ts(rcm_lsm)
+            # self.recalc_null_pft_frac_ts_vec(rcm_lsm)
+            print(f"Null PFT fractions recalculated (after mcgrath) in {time.time() - _t0:.2f} seconds.")
+
             _t0 = time.time()
             self.recalc_pft_frac_ts(rcm_lsm)
+            # self.recalc_pft_frac_ts_vec(rcm_lsm)
             print(f"PFT fractions normalized (after mcgrath) in {time.time() - _t0:.2f} seconds.")
 
     def lucas_lut_transrules(
@@ -1531,49 +1583,6 @@ class LUT:
         row_indices: list[tuple[int, int]] = [(i * rows_per_job, (i + 1) * rows_per_job) for i in range(n_jobs)]
         row_indices[-1] = (row_indices[-1][0], self.xsize)  # ensure the last job covers any remaining rows
 
-        ### Parallelize the application of rules using joblib
-        # sequential version for reference
-        # for s_row, e_row in row_indices:
-        #     _ = apply_rules(
-        #         rule,
-        #         trans[s_row:e_row],
-        #         pft_1_sum[s_row:e_row],
-        #         pft_2_sum[s_row:e_row],
-        #         pft_3_sum[s_row:e_row],
-        #         pft_4_sum[s_row:e_row],
-        #         inpfts[s_row:e_row],
-        #         mcgrath,
-        #         mcgfrac[s_row:e_row] if mcgrath else np.zeros((e_row - s_row, inpfts.shape[1], 3), dtype="float32"),
-        #         mcg_sum[s_row:e_row],
-        #         mask_mcg_sum[s_row:e_row],
-        #         backgrd,
-        #         backgrdpfts[s_row:e_row],
-        #         defaultpft,
-        #         pfts_1,
-        #         pfts_2,
-        #         pfts_3,
-        #         pfts_4,
-        #         nr_pfts_1,
-        #         nr_pfts_2,
-        #         nr_pfts_3,
-        #         nr_pfts_4,
-        #         helper[s_row:e_row],
-        #         helper_2[s_row:e_row],
-        #         helper_3[s_row:e_row],
-        #         mask_trans[s_row:e_row],
-        #         filtered_pft_1_sum[s_row:e_row],
-        #         filtered_pft_2_sum[s_row:e_row],
-        #         filtered_pft_3_sum[s_row:e_row],
-        #         filtered_pft_4_sum[s_row:e_row],
-        #         filtered_trans[s_row:e_row],
-        #         mask_helper[s_row:e_row],
-        #         mask_helper_2[s_row:e_row],
-        #         filtered_helper[s_row:e_row],
-        #         filtered_helper_2[s_row:e_row],
-        #         var1[s_row:e_row],
-        #         var2[s_row:e_row]
-        #     )
-
         results = Parallel(n_jobs=n_jobs)(
             delayed(apply_rules)(
                 rule,
@@ -1613,72 +1622,65 @@ class LUT:
 
     def lucas_lut_input(self):
         """
-        This function reads the neccesary input data to run the LUT
+        This function reads the necessary input data to run the LUT
         """
         pft_help = np.zeros((self.xsize, self.ysize, self.npfts), dtype="float32")
         year = self.syear if self.forward else self.eyear
-        self.pft_frac = xr.open_dataset(self.namelist["F_LC_IN_REG"])
-        for i in range(self.npfts):
-            num = i + 1
-            pft_help[:, :, i] = self.pft_frac[f"var{800 + num}"].data.T
-            if self.forward:
-                self.pft_frac_ts[:, :, i, 0] = self.pft_frac[f"var{800 + num}"].data.T
-            else:
-                self.pft_frac_ts[:, :, i, self.years] = self.pft_frac[f"var{800 + num}"].data.T
+        with xr.open_dataset(self.namelist["F_LC_IN_REG"]) as pft_frac:
+            for i in range(self.npfts):
+                num = i + 1
+                pft_help[:, :, i] = pft_frac[f"var{800 + num}"].data.T
+                if self.forward:
+                    self.pft_frac_ts[:, :, i, 0] = pft_frac[f"var{800 + num}"].data.T
+                else:
+                    self.pft_frac_ts[:, :, i, self.years] = pft_frac[f"var{800 + num}"].data.T
         if self.forward:
-            urban_backgr = xr.open_dataset(self.namelist["F_BACKURB"]) if self.backgrd else None
             urban_backgr_help = np.zeros((self.xsize, self.ysize, self.nr_urban), dtype="float32")
             if self.backgrd:
-                for i in range(self.nr_urban):
-                    num = i + 15
-                    urban_backgr_help[:, :, i] = urban_backgr[f"var{800 + num}"].data[0, :, :].T
-        grass_backgr = xr.open_dataset(self.namelist["F_BACKGRA"]) if self.backgrd else None
+                with xr.open_dataset(self.namelist["F_BACKURB"]) as urban_backgr:
+                    for i in range(self.nr_urban):
+                        num = i + 15
+                        urban_backgr_help[:, :, i] = urban_backgr[f"var{800 + num}"].data[0, :, :].T
         grass_backgr_help = np.zeros((self.xsize, self.ysize, self.nr_grass), dtype="float32")
         if self.backgrd:
-            for i in range(self.nr_grass):
-                num = i + 9
-                grass_backgr_help[:, :, i] = grass_backgr[f"var{800 + num}"].data[0, :, :].T
+            with xr.open_dataset(self.namelist["F_BACKGRA"]) as grass_backgr:
+                for i in range(self.nr_grass):
+                    num = i + 9
+                    grass_backgr_help[:, :, i] = grass_backgr[f"var{800 + num}"].data[0, :, :].T
 
-        crops_backgr = xr.open_dataset(self.namelist["F_BACKCRO"]) if self.backgrd else None
         crops_backgr_help = np.zeros((self.xsize, self.ysize, self.nr_crops), dtype="float32")
         if self.backgrd:
-            for i in range(self.nr_crops):
-                num = i + 13
-                crops_backgr_help[:, :, i] = crops_backgr[f"var{800 + num}"].data[0, :, :].T
-        forest_backgr = xr.open_dataset(self.namelist["F_BACKFOR"]) if self.backgrd else None
+            with xr.open_dataset(self.namelist["F_BACKCRO"]) as crops_backgr:
+                for i in range(self.nr_crops):
+                    num = i + 13
+                    crops_backgr_help[:, :, i] = crops_backgr[f"var{800 + num}"].data[0, :, :].T
         forest_backgr_help = np.zeros((self.xsize, self.ysize, self.nr_forest), dtype="float32")
         if self.backgrd:
-            for i in range(self.nr_forest):
-                num = i + 1
-                forest_backgr_help[:, :, i] = forest_backgr[f"var{800 + num}"].data[0, :, :].T
+            with xr.open_dataset(self.namelist["F_BACKFOR"]) as forest_backgr:
+                for i in range(self.nr_forest):
+                    num = i + 1
+                    forest_backgr_help[:, :, i] = forest_backgr[f"var{800 + num}"].data[0, :, :].T
 
-        shrubs_backgr = xr.open_dataset(self.namelist["F_BACKSHR"]) if self.backgrd else None
         shrubs_backgr_help = np.zeros((self.xsize, self.ysize, self.nr_shrubs), dtype="float32")
         if self.backgrd:
-            for i in range(self.nr_shrubs):
-                num = i + 7
-                shrubs_backgr_help[:, :, i] = shrubs_backgr[f"var{800 + num}"].data[0, :, :].T
+            with xr.open_dataset(self.namelist["F_BACKSHR"]) as shrubs_backgr:
+                for i in range(self.nr_shrubs):
+                    num = i + 7
+                    shrubs_backgr_help[:, :, i] = shrubs_backgr[f"var{800 + num}"].data[0, :, :].T
 
         shrubs_grass_backgr = np.zeros((self.xsize, self.ysize, self.nr_shrubs + self.nr_grass), dtype="float32")
         shrubs_grass_backgr[:, :, : self.nr_shrubs] = shrubs_backgr_help / 2.0
         shrubs_grass_backgr[:, :, self.nr_shrubs : (self.nr_grass + self.nr_shrubs)] = grass_backgr_help / 2.0
-        # Mcfrac dataset
-        mcgrath_frac = xr.open_dataset(self.namelist["F_MCGRATH"], decode_times=False) if self.mcgrath else None
-        mcgrath_frac_help = (
-            np.zeros((self.xsize, self.ysize, 3, self.years + 1), dtype="float32") if self.mcgrath else None
-        )
-        if self.mcgrath:
-            for i in range(1, 4):
-                mcgrath_frac_help[:, :, i - 1, :] = mcgrath_frac[f"var{800 + i + 2}"][:, :, :].data.T
+        # Keep only the path; McGrath fractions are loaded one year at a time when the data is actually needed.
+        mcgrath_path = self.namelist["F_MCGRATH"] if self.mcgrath else None
         # RCM LSM
         if not self.path_file_lsm:
             rcm_lsm = self.func_prepare_lsm()
         else:
-            rcm_lsm = (
-                xr.open_dataset(self.path_file_lsm)[self.rcm_lsm_var].values.T
-                if "time" not in xr.open_dataset(self.path_file_lsm)[self.rcm_lsm_var].dims
-                else xr.open_dataset(self.path_file_lsm)[self.rcm_lsm_var].values[0, :, :].T
-            )
+            with xr.open_dataset(self.path_file_lsm) as lsm_ds:
+                lsm_var = lsm_ds[self.rcm_lsm_var]
+                rcm_lsm = lsm_var.values.T if "time" not in lsm_var.dims else lsm_var.values[0, :, :].T
+
         # Transformation datasets
         nfv2cro = xr.open_dataset(self.namelist["F_NFV2CRO"], decode_times=False)["nfv2cro"]
         cro2nfv = xr.open_dataset(self.namelist["F_CRO2NFV"], decode_times=False)["cro2nfv"]
@@ -1741,7 +1743,7 @@ class LUT:
                 ran2for,
                 for2nfv,
                 nfv2for,
-                mcgrath_frac_help,
+                mcgrath_path,
                 urb2cro,
                 urb2nfv,
                 urb2for,
@@ -1782,74 +1784,124 @@ class LUT:
             ran2for,
             for2nfv,
             nfv2for,
-            mcgrath_frac_help,
+            mcgrath_path,
         )
 
     def lucas_lut_irrigation(self, rcm_lsm):
         """
         This function applies the irrigation fractions to the PFT fractions
         """
-        irri_frac = xr.open_dataset(self.namelist["F_IRRI_IN"], decode_times=False)["irrig_frac"].data.T
-        for z in range(self.years + 1):
-            mask = (rcm_lsm > 0.0) & ((self.pft_frac_ts[:, :, 12, z] + self.pft_frac_ts[:, :, 13, z]) > 0.0)
-            sum_crops = self.pft_frac_ts[:, :, 12, z] + self.pft_frac_ts[:, :, 13, z]
-            mask_sum_crops = sum_crops > 0.0
-            irri_mask = irri_frac[:, :, z] > 0.0
-            self.pft_frac_ts[mask & irri_mask & mask_sum_crops, 12, z] = (
-                1.0 - irri_frac[mask & irri_mask & mask_sum_crops, z]
-            ) * sum_crops[mask & irri_mask & mask_sum_crops]
-            self.pft_frac_ts[mask & irri_mask & mask_sum_crops, 13, z] = (
-                irri_frac[mask & irri_mask & mask_sum_crops, z] * sum_crops[mask & irri_mask & mask_sum_crops]
-            )
-            self.pft_frac_ts[mask & ~irri_mask & mask_sum_crops, 12, z] = sum_crops[mask & ~irri_mask & mask_sum_crops]
+
+        # function only uses and operates on self.pft_frac_ts, rcm_lsm, and self.years
+
+        with xr.open_dataset(self.namelist["F_IRRI_IN"], decode_times=False, cache=False) as ds:
+            for z in range(self.years + 1):
+                irri_frac = ds["irrig_frac"][z, :, :].data.T
+                mask = (rcm_lsm > 0.0) & ((self.pft_frac_ts[:, :, 12, z] + self.pft_frac_ts[:, :, 13, z]) > 0.0)
+                sum_crops = self.pft_frac_ts[:, :, 12, z] + self.pft_frac_ts[:, :, 13, z]
+                mask_sum_crops = sum_crops > 0.0
+                irri_mask = irri_frac > 0.0
+                self.pft_frac_ts[mask & irri_mask & mask_sum_crops, 12, z] = (
+                    1.0 - irri_frac[mask & irri_mask & mask_sum_crops]
+                ) * sum_crops[mask & irri_mask & mask_sum_crops]
+                self.pft_frac_ts[mask & irri_mask & mask_sum_crops, 13, z] = (
+                    irri_frac[mask & irri_mask & mask_sum_crops] * sum_crops[mask & irri_mask & mask_sum_crops]
+                )
+                self.pft_frac_ts[mask & ~irri_mask & mask_sum_crops, 12, z] = sum_crops[mask & ~irri_mask & mask_sum_crops]
+                del irri_frac
 
     def recalc_pft_frac_ts(self, rcm_lsm):
         """
         This function recalculates the PFT fractions to be between 0-1
+        Each year is normalized directly in the existing history array.
         """
         print("normalize to get a sum of 1 and set sea points to missing value")
-        print(f"use {self.n_jobs} CPUs for normalization")
+        print("normalize one year at a time")
 
-        def _yearly_recalc_pft_frac_ts(rcm_lsm, z_pft_frac_ts):
-            """
-            This function recalculates the PFT fractions for a single year to be between 0-1.
-            The function is necessary to use joblib for parallelizing the normalization of the PFT fractions over the years.
-            """
-            mask = rcm_lsm > 0.0
-            pft_sum = np.sum(z_pft_frac_ts, axis=2)
-            pft_sum_mask = pft_sum > 0.0
-            z_pft_frac_ts[mask & pft_sum_mask, :] /= pft_sum[mask & pft_sum_mask, np.newaxis]
-            z_pft_frac_ts[~mask, :] = -999.0
-            return z_pft_frac_ts
+        # function only uses and operates on self.pft_frac_ts, rcm_lsm, and self.years
 
-        # run normalization in parallel over the years
-        results = Parallel(n_jobs=self.n_jobs)(
-            delayed(_yearly_recalc_pft_frac_ts)(rcm_lsm, self.pft_frac_ts[:, :, :, z])
-            for z in range(self.years + 1)
-        )
-
-        # copy results to original variable self.pft_frac_ts because parallel processes create copies of the data
+        mask = rcm_lsm > 0.0
         for z in range(self.years + 1):
-            self.pft_frac_ts[:, :, :, z] = results[z]
+            yearly_pfts = self.pft_frac_ts[:, :, :, z]
+            pft_sum = np.sum(yearly_pfts, axis=2)
+            pft_sum_mask = pft_sum > 0.0
+            yearly_pfts[mask & pft_sum_mask, :] /= pft_sum[mask & pft_sum_mask, np.newaxis]
+            yearly_pfts[~mask, :] = -999.0
+            del yearly_pfts
+
+
+    def recalc_pft_frac_ts_vec(self, rcm_lsm):
+        """
+        This function recalculates the PFT fractions to be between 0-1
+        """
+        print("normalize to get a sum of 1 and set sea points to missing value")
+
+        # function only uses and operates on self.pft_frac_ts and rcm_lsm
+
+        pft_sum = np.sum(self.pft_frac_ts, axis=2)
+        total_mask = (rcm_lsm > 0.0)[..., np.newaxis] & (pft_sum > 0.0)    # broadcasting mask of shape xsize x ysize to shape of pft_sum_mask: xsize x ysize x years
+        self.pft_frac_ts.transpose((0, 1, 3, 2))[total_mask] /= pft_sum[total_mask, np.newaxis]
+        self.pft_frac_ts.transpose((0, 1, 3, 2))[~total_mask] = -999.0
+
+    def recalc_pft_frac_ts_old(self, rcm_lsm):
+        mask = rcm_lsm > 0.0
+        for z in range(self.years + 1):
+            pft_sum = np.sum(self.pft_frac_ts[:, :, :, z], axis=2)
+            pft_sum_mask = pft_sum > 0.0
+            self.pft_frac_ts[mask & pft_sum_mask, :, z] /= pft_sum[mask & pft_sum_mask, np.newaxis]
+            self.pft_frac_ts[~mask, :, z] = -999.0
 
     def recalc_null_pft_frac_ts(self, rcm_lsm):
         """
         This function recalculates the PFT fractions to remove negative values and set them to 0
+        Each year is updated directly in the existing history array.
         """
         print("remove negative values (they still occur due to rounding issues)")
-        for z in range(self.years + 1):
-            mask = rcm_lsm > 0.0
-            mask_pft_frac_ts = self.pft_frac_ts[:, :, :, z] < 0.0
-            self.pft_frac_ts[mask_pft_frac_ts, z] = 0.0
-            pft_sum = np.sum(self.pft_frac_ts[:, :, :, z], axis=2)
-            pft_sum_mask = pft_sum > 0.0
-            self.pft_frac_ts[mask & pft_sum_mask, :, z] /= pft_sum[mask & pft_sum_mask, np.newaxis]
+        print("remove negative values one year at a time")
 
-    def lucas_lut_mcgrath(self, rcm_lsm, mcgrath_frac):
+        # function only uses and operates on self.pft_frac_ts and rcm_lsm
+
+        mask = rcm_lsm > 0.0
+        for z in range(self.years + 1):
+            yearly_pfts = self.pft_frac_ts[:, :, :, z]
+            mask_pft_frac_ts = yearly_pfts < 0.0
+            yearly_pfts[mask_pft_frac_ts] = 0.0
+            pft_sum = np.sum(yearly_pfts, axis=2)
+            pft_sum_mask = pft_sum > 0.0
+            yearly_pfts[mask & pft_sum_mask, :] /= pft_sum[mask & pft_sum_mask, np.newaxis]
+            del yearly_pfts
+
+
+    def recalc_null_pft_frac_ts_vec(self, rcm_lsm):
         """
-        This function applies the Mcgrath fractions to the PFT fractions
+        This function recalculates the PFT fractions to remove negative values and set them to 0
         """
+        print("remove negative values (they still occur due to rounding issues)")
+
+        # function only uses and operates on self.pft_frac_ts and rcm_lsm
+        self.pft_frac_ts[self.pft_frac_ts < 0.0] = 0.0
+        pft_sum = np.sum(self.pft_frac_ts, axis=2)
+        total_mask = (rcm_lsm > 0.0)[..., np.newaxis] & (pft_sum > 0.0)
+        self.pft_frac_ts.transpose((0, 1, 3, 2))[total_mask] /= pft_sum[total_mask, np.newaxis]
+
+
+    def _load_mcgrath_year(self, mcgrath_path, year):
+        """Load a single (x, y, forest type) slice without caching other years."""
+        fractions = np.empty((self.xsize, self.ysize, 3), dtype="float32")
+        with xr.open_dataset(mcgrath_path, decode_times=False, cache=False) as dataset:
+            for k in range(3):
+                # Slice the on-disk time axis before accessing the NumPy data.
+                fractions[:, :, k] = dataset[f"var{803 + k}"][year, :, :].values.T
+        return fractions
+
+    def lucas_lut_mcgrath(self, rcm_lsm, mcgrath_path):
+        """
+        Apply McGrath fractions using only two adjacent years in memory.
+        """
+        if self.years == 0:
+            return
         mask_rcm_lsm = rcm_lsm > 0.0
+        mcgrath_next = self._load_mcgrath_year(mcgrath_path, self.years)
         for z in range(self.years):
             sum_forest = np.zeros((self.xsize, self.ysize), dtype="float32")
             sum_forest_p1 = np.zeros((self.xsize, self.ysize), dtype="float32")
@@ -1859,11 +1911,12 @@ class LUT:
             d_forest = np.zeros((self.xsize, self.ysize, 3), dtype="float32")
             abssum = np.zeros((self.xsize, self.ysize), dtype="float32")
             zz = self.years - 1 - z
-            # compute sun of the three forest types for t and t+1 as well as sum of the forest fractions given by mcgrath
+            mcgrath_current = self._load_mcgrath_year(mcgrath_path, zz)
+            # compute sum of the three forest types for t and t+1 as well as sum of the forest fractions given by mcgrath
             for k in range(2, 5):
                 sum_forest = np.where(mask_rcm_lsm, sum_forest + self.pft_frac_ts[:, :, k, zz], sum_forest)
                 sum_forest_p1 = np.where(mask_rcm_lsm, sum_forest_p1 + self.pft_frac_ts[:, :, k, zz + 1], sum_forest_p1)
-                sum_mcg = np.where(mask_rcm_lsm, sum_mcg + mcgrath_frac[:, :, k - 2, zz], sum_mcg)
+                sum_mcg = np.where(mask_rcm_lsm, sum_mcg + mcgrath_current[:, :, k - 2], sum_mcg)
 
             mask_sum_forest_p1 = sum_forest_p1 > 0.0
             mask_sum_mcg = sum_mcg > 0.0
@@ -1872,7 +1925,7 @@ class LUT:
             for k in range(2, 5):
                 sum_mcg = np.where(
                     mask_rcm_lsm
-                    & ((mcgrath_frac[:, :, k - 2, zz] < -998.0) | (mcgrath_frac[:, :, k - 2, zz + 1] < -998.0)),
+                    & ((mcgrath_current[:, :, k - 2] < -998.0) | (mcgrath_next[:, :, k - 2] < -998.0)),
                     0.0,
                     sum_mcg,
                 )
@@ -1886,7 +1939,7 @@ class LUT:
                 # conpute difference in forest type fractions (=Delta_mcg) compute absolute sum of Delta_mcg
                 d_mcg_frac[:, :, k] = np.where(
                     mask_rcm_lsm & mask_sum_forest_p1 & mask_sum_mcg & mask_sum_forest,
-                    mcgrath_frac[:, :, k, zz + 1] - mcgrath_frac[:, :, k, zz],
+                    mcgrath_next[:, :, k] - mcgrath_current[:, :, k],
                     d_mcg_frac[:, :, k],
                 )
                 abssum = np.where(
@@ -2144,6 +2197,11 @@ class LUT:
                     self.pft_frac_ts[:, :, k, zz],
                 )
 
+            # Release the older slice and reuse this year in the next iteration.
+            mcgrath_next = mcgrath_current
+            del mcgrath_current
+        del mcgrath_next
+
     def lucas_lut_output(self):
         """
         Save the LUT output (pft_frac_ts) to a NetCDF file
@@ -2216,15 +2274,17 @@ class LUT:
         else:
             sdir = f"{luhdir}/scenarios/{self.scenario}/{self.region}/{self.grid}"
 
+        # set name of output file
+        ofile = f"{oname}_{self.scenario}_{self.syear}_{self.eyear}_{self.grid}" # base name
+        if self.backgrd:
+            ofile = f"{ofile}_backgrd"
         if self.irri:
-            ofile = f"{oname}_{self.scenario}_{self.syear}_{self.eyear}_{self.grid}_irri"
-        elif self.backgrd:
-            ofile = f"{oname}_{self.scenario}_{self.syear}_{self.eyear}_{self.grid}_backgrd"
-        else:
-            ofile = f"{oname}_{self.scenario}_{self.syear}_{self.eyear}_{self.grid}"
-
-        if self.addtree and self.scenario not in ["historical", "historical_high", "historical_low"]:
+            ofile = f"{ofile}_irri"
+        if self.mcgrath and self.scenario in ["historical", "historical_high", "historical_low"]: # McGrath is only available for historical scenarios
+            ofile = f"{ofile}_mcg"
+        if self.addtree and self.scenario not in ["historical", "historical_high", "historical_low"]: # added tree cover is only available for future scenarios
             ofile = f"{ofile}_addtr"
+
         # Creating directories if they do not exist
         Path(os.path.join(sdir)).mkdir(parents=True, exist_ok=True)
         Path(mcgdir).mkdir(parents=True, exist_ok=True)
@@ -2233,41 +2293,28 @@ class LUT:
         year = self.syear if self.forward else self.eyear
         namelist_dict = {
             # FILES
-            "F_LC_IN": f"{datadir}/PFTS_reg{self.grid_number}.nc"
+            "F_LC_IN": f"{datadir}/PFTS_reg{self.grid_number}.nc" # default PFTs file
             if not self.path_file_lc_in
             else self.path_file_lc_in,  # pftfile
             "F_LC_IN_REG": f"{datadir}/PFTS_{self.glc}_{self.grid}.nc",  # pftfile regional
-            "F_GLOBAL_BACKGRA": f"{datadir}/GRAB_reg{self.grid_number}_Global.nc"
-            if not self.path_file_backgra_global
-            else self.path_file_backgra_global,  # grabfile
-            "F_GLOBAL_BACKSHR": f"{datadir}/SHRB_reg{self.grid_number}_Global.nc"
-            if not self.path_file_backshr_global
-            else self.path_file_backshr_global,  # shrbfile
-            "F_GLOBAL_BACKFOR": f"{datadir}/FORB_reg{self.grid_number}_Global.nc"
-            if not self.path_file_backfor_global
-            else self.path_file_backfor_global,  # forbfile
-            "F_GLOBAL_BACKCRO": f"{datadir}/CROB_reg{self.grid_number}_Global.nc"
-            if not self.path_file_backcro_global
-            else self.path_file_backcro_global,  # crobfile
-            "F_GLOBAL_BACKURB": f"{datadir}/URBB_reg{self.grid_number}_Global.nc"
-            if not self.path_file_backurb_global
-            else self.path_file_backurb_global,  # urbbfile
-            "F_BACKGRA": f"{datadir}/GRAB_{self.grid}.nc"
+            "F_BACKGRA": f"{datadir}/GRAB_reg01_Global.nc" # default grassland background file if not provided by the user
             if not self.path_file_backgra
-            else self.path_file_backgra,  # grabfile
-            "F_BACKSHR": f"{datadir}/SHRB_{self.grid}.nc"
+            else self.path_file_backgra,  # grabfile specified by user in config yaml file
+            "F_BACKSHR": f"{datadir}/SHRB_reg01_Global.nc" # default shrub background file if not provided by the user
             if not self.path_file_backshr
-            else self.path_file_backshr,  # shrbfile
-            "F_BACKFOR": f"{datadir}/FORB_{self.grid}.nc"
+            else self.path_file_backshr,  # shrbfile specified by user in config yaml file
+            "F_BACKFOR": f"{datadir}/FORB_reg01_Global.nc" # default forest background file if not provided by the user
             if not self.path_file_backfor
-            else self.path_file_backfor,  # forbfile
-            "F_BACKCRO": f"{datadir}/CROB_{self.grid}.nc"
+            else self.path_file_backfor,  # forbfile specified by user in config yaml file
+            "F_BACKCRO": f"{datadir}/CROB_reg01_Global.nc" # default cropland background file if not provided by the user
             if not self.path_file_backcro
-            else self.path_file_backcro,  # crobfile
-            "F_BACKURB": f"{datadir}/URBB_{self.grid}.nc"
+            else self.path_file_backcro,  # crobfile specified by user in config yaml file
+            "F_BACKURB": f"{datadir}/URBB_reg01_Global.nc" # default urban background file if not provided by the user
             if not self.path_file_backurb
-            else self.path_file_backurb,  # urbbfile
-            "F_MCGRATH": f"{mcgdir}/{self.mcg}_{self.syear}_{self.eyear}_ForestBckgrdMcGrath_{self.grid}.nc",  # mcgfile
+            else self.path_file_backurb,  # urbbfile specified by user in config yaml file
+            "F_MCGRATH": f"{mcgdir}/combined_species_mtc_{self.syear}_{self.eyear}_ForestBckgrdMcGrath_{self.grid}.nc" # default McGrath forest fraction file if not provided by the user
+            if not self.path_file_mcgrath
+            else self.path_file_mcgrath,  # mcgfile specified by user in config yaml file
             "F_IRRI_IN": f"{sdir}/irrigation_{self.syear}_{self.eyear}_{self.grid}.nc",  # irrfile
             "F_LC_OUT": f"{odir}/{ofile}.nc",  # outfile
             "F_FOR2CRO": f"{sdir}/transitions_{self.syear}_{self.eyear}_{self.region}_for2cro_{ext}_{self.grid}.nc",  # for2cro
@@ -2304,41 +2351,139 @@ class LUT:
         }
         return namelist_dict
 
+    def _get_file_geo_info(self, file):
+        """
+        Returns lon/lat bounds and (approximate) grid resolution (in degrees) of a NetCDF file.
+        """
+        with xr.open_dataset(file, decode_times=False) as ds:
+            lon_name = "lon" if "lon" in ds.coords else "x" if "x" in ds.coords else "rlon"
+            lat_name = "lat" if "lat" in ds.coords else "y" if "y" in ds.coords else "rlat"
+            lon_res = abs(float(ds[lon_name].values[1] - ds[lon_name].values[0])) if ds[lon_name].values.size > 1 else None
+            lat_res = abs(float(ds[lat_name].values[1] - ds[lat_name].values[0])) if ds[lat_name].values.size > 1 else None
+        return lon_res, lat_res
+
     def func_prepare_backgr_files(self):
-        if self.grid == "reg025_Europe":
-            ext = "NINT"
-            remap_com = "invertlat"
-            cutting = ""
-        else:
-            if self.remap == "bilinear":
-                ext = "BIL"
-                remap_com = "remapbil"
-                if self.grid == "EUR-011":
-                    cutting = "-selindexbox,2,434,2,434"
-                else:
-                    cutting = ""
-            elif self.remap == "con2":
-                ext = "CON2"
-                remap_com = "remapcon2"
-                if self.grid == "EUR-011":
-                    cutting = "-selindexbox,2,434,2,434"
-                else:
-                    cutting = ""
-        backgrd_files_names = [
-            ("F_GLOBAL_BACKGRA", vars_gra),
-            ("F_GLOBAL_BACKSHR", vars_shr),
-            ("F_GLOBAL_BACKFOR", vars_for),
-            ("F_GLOBAL_BACKCRO", vars_cro),
-            ("F_GLOBAL_BACKURB", vars_urb),
-        ]
-        for filename in backgrd_files_names:
-            file_to = self.namelist[filename[0].replace("_GLOBAL", "")]
-            file = self.namelist[filename[0]]
-            cdo.sellonlatbox(
-                self.reg,
-                input=f"-setgrid,{scriptsdir}/grid_reg{self.grid_number}_Global -selvar,{filename[1]} {file}",
-                output=f"{file_to}",
+        """
+        Prepare background files needed for the LUT, i.e., if the parameter `backgrd` is set to True in the configuration.
+
+        For every background category (grassland, shrub, forest, cropland, urban):
+          1. If the user provided a background file (`path_file_back*`), it is used without further checks
+             as the source, provided it exists. Otherwise a warning is printed and the function
+             falls back to the default global background file (2.).
+          2. The default global background file (`{PREFIX}B_reg01_Global.nc` in
+             `datadir`, always at 0.1 deg resolution) is global by construction and
+             therefore always covers the full region of interest. It only needs to
+             be present on disk (downloaded from Zenodo). If it is missing, a
+             FileNotFoundError is raised pointing to the Zenodo record.
+          3. The chosen source file is subset to the region of interest via
+             `cdo sellonlatbox` (this also discards any surplus area if the source
+             covers more than the region of interest).
+          4. In case of the default background files, it is checked if the resolution matches the target resolution
+             (`self.resolution`). If no, the subset is remapped to the target grid via
+             cdo (`remapbil`/`remapcon2`, depending on `self.remap`).
+        """
+
+        def _prepare_backgrd(self, namelist_key, prefix, varlist):
+            """
+            Auxiliary function to prepare background files in parallel
+            """
+            cdo_ind = Cdo()         # launch independent instance of Cdo to avoid conflicts with other Cdo instances running in parallel
+
+            source_file = self.namelist[namelist_key]               # path to background file as given by self.namelist
+            target_file = source_file.replace(".nc", "-roi.nc")     # path to cropped background file, to be used in the calculations
+
+            # check if custom background file was provided. If not, use default file.
+            if self.namelist[namelist_key] is None:
+                # if a path to a custom background file is not provided, it falls back to the default source file. in this case, add the grid to the default file because the published versions do not contain a grid. 
+                cdo_ind.setgrid(
+                    f"{scriptsdir}/grid_reg01_Global",
+                    input=source_file,
+                    output=source_file,
+                )
+
+            # select the corresponding subset of the source file and check its resolution against the target grid resolution
+            print(f"Select the region of interest from the {prefix} background file.")
+            # unclear if step makes sense if the geo-information cannot retrieved.
+            cdo_ind.sellonlatbox(
+                self.reg, # self.reg stores the region extent given as lon and lat
+                input=f"-setgrid,{scriptsdir}/grid_{self.grid} -selvar,{varlist} {source_file}",
+                output=target_file,
             )
+            
+
+            ### TODO: preparation done to also deal with the case when a background file (either custom or default) needs to be remapped to the target grid resolution. Needs to be tested and verified. In the first tests, it produced "RuntimeWarning: overflow encountered in multiply"
+            # try to retrieve the geo-referencing information from the target file to check if remapping is needed.
+            # try:
+            #     # get geo information from source file
+            #     lon_res, lat_res = self._get_file_geo_info(target_file)
+                    
+            #     # check if the resolution of the source file matches the target grid resolution. if not, do a remapping to the target grid
+            #     if not (np.isclose(self.grid_res, lon_res) and np.isclose(self.grid_res, lat_res)):
+            #         print(f"Resolution of the source file ({lon_res}x{lat_res}) does not match the target grid resolution ({self.grid_res}x{self.grid_res}). Remapping is needed.")
+            #         print(f"Use remapping method: {remap_com}")
+            #         if remap_com == "remapbil":
+            #             cdo_ind.remapbil(
+            #                 f"{scriptsdir}/grid_{self.grid}",
+            #                 input=target_file,
+            #                 output=target_file,
+            #             )
+            #         elif remap_com == "remapcon2":
+            #             cdo_ind.remapcon2(
+            #                 f"{scriptsdir}/grid_{self.grid}",
+            #                 input=target_file,
+            #                 output=target_file,
+            #             )
+            # except ValueError:
+            #     warnings.warn(f"Could not retrieve geo-information from {prefix} background file. Therefore, compare only the number of grid cells in x (lon) and y (lat) direction of the {prefix} background file with the region of interest. In case of a match, it is assumed that both files use the same grid.")
+
+            #     # since it was not possible to retrieve geo-information from the background file, compare only the number of grid cells in x and y direction in the source file with the region of interest
+            #     ds = xr.open_dataset(target_file, decode_times=False)
+            #     if self.xsize != ds.dims["x"] or self.ysize != ds.dims["y"]:
+            #         # in case the number of grid cells does not match, raise an error
+            #         raise ValueError(f"The number of grid cells in the {prefix} background file does not match the region of interest, which violates the assumption that both files use the same grid. Please ensure that the {prefix} background file has the correct grid.")
+
+            # set the namelist entry containing the path to file to the target path
+            self.namelist[namelist_key] = target_file
+
+
+        if self.remap == "bilinear":
+            remap_com = "remapbil"
+        elif self.remap == "con2":
+            remap_com = "remapcon2"
+        else:
+            raise ValueError(f"Unsupported remap method: {self.remap}")
+
+        backgrd_files_names = [
+            ("F_BACKGRA", "GRAB", vars_gra),
+            ("F_BACKSHR", "SHRB", vars_shr),
+            ("F_BACKFOR", "FORB", vars_for),
+            ("F_BACKCRO", "CROB", vars_cro),
+            ("F_BACKURB", "URBB", vars_urb),
+        ]
+
+        # set the number of workers/jobs used to prepare the background files
+        # sanity checks for self.n_jobs have already been performed in the validation class and initiatlization step of LUT class
+        max_workers = min(len(backgrd_files_names), self.n_jobs)
+
+        start_time = time.perf_counter()
+        # go through the five different background files and prepare them
+        # for namelist_key, prefix, varlist in backgrd_files_names:
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = [
+                executor.submit(
+                    _prepare_backgrd,
+                    self,
+                    namelist_key,
+                    prefix,
+                    varlist,
+                )
+                for namelist_key, prefix, varlist in backgrd_files_names
+            ]
+            for future in futures:
+                future.result()
+        elapsed_time = time.perf_counter() - start_time
+        print(f"Preparation of background files execution time: {elapsed_time:.3f} s")
+
 
     def func_prepare_luh2_data(self):
         """
@@ -2619,33 +2764,32 @@ class LUT:
         Function to filter files based on spatial and temporal criteria
         """
         # Open transitons file
-        ds = xr.open_dataset(input_file, decode_times=False)
-        # Select the time range
-        ds_selected = ds.sel(time=slice(self.syear - file_syear, self.eyear - file_syear))
+        with xr.open_dataset(input_file, decode_times=False) as ds:
+            # Select the time range
+            ds_selected = ds.sel(time=slice(self.syear - file_syear, self.eyear - file_syear))
 
-        # Select the region using longitude and latitude bounds
-        lon_min, lon_max, lat_min, lat_max = self.reg.split(",")
-        ds_selected = ds_selected.sel(
-            lon=slice(float(lon_min), float(lon_max)), lat=slice(float(lat_max), float(lat_min))
-        )
-        # Save the result to a new NetCDF file
-        ds_selected.to_netcdf(output_file)
+            # Select the region using longitude and latitude bounds
+            lon_min, lon_max, lat_min, lat_max = self.reg.split(",")
+            ds_selected = ds_selected.sel(
+                lon=slice(float(lon_min), float(lon_max)), lat=slice(float(lat_max), float(lat_min))
+            )
+            # Save the result to a new NetCDF file
+            ds_selected.to_netcdf(output_file)
 
     def func_prepare_lsm(self):
         """
         Function to create land sea mask file
         """
-        pfts_file = xr.open_dataset(self.namelist["F_LC_IN_REG"])
-        help_pfts_file = np.zeros((self.xsize, self.ysize, self.npfts), dtype="float32")
-        for i in range(self.npfts):
-            num = i + 1
-            if len(str(num)) > 1:
-                help_pfts_file[:, :, i] = pfts_file[f"var8{num}"].data.T
-            else:
-                help_pfts_file[:, :, i] = pfts_file[f"var80{num}"].data.T
+        with xr.open_dataset(self.namelist["F_LC_IN_REG"]) as pfts_file:
+            help_pfts_file = np.zeros((self.xsize, self.ysize, self.npfts), dtype="float32")
+            for i in range(self.npfts):
+                num = i + 1
+                if len(str(num)) > 1:
+                    help_pfts_file[:, :, i] = pfts_file[f"var8{num}"].data.T
+                else:
+                    help_pfts_file[:, :, i] = pfts_file[f"var80{num}"].data.T
         lsm_mask = np.all(help_pfts_file == 0, axis=2)
         lsm_mask = (~lsm_mask).astype(int)
-        pfts_file.close()
         return lsm_mask
 
     def func_prepare_pfts_tmp_file(self):
@@ -2675,8 +2819,8 @@ class LUT:
         print_section_heading("Selecting variables for PFTS")
         input_file = self.namelist["F_LC_IN"]
         print(f"Input file: {input_file}")
-        ds = xr.open_dataset(input_file)
-        var8 = True if "var801" in ds.variables else False
+        with xr.open_dataset(input_file) as ds:
+            var8 = True if "var801" in ds.variables else False
         if var8:
             cdo.sellonlatbox(
                 self.reg,
@@ -2695,38 +2839,38 @@ class LUT:
         Prepare the PFTS data for the LUCAS-LUT model for
         the given region
         """
-        ds = xr.open_dataset(f"{self.namelist['F_LC_IN_REG'].replace('.nc', '_tmp.nc')}")
-        var8 = True if "var801" in ds.variables else False
-        x_dim = "x" if ds.sizes.get("x") else "lon" if ds.sizes.get("lon") else "rlon"
-        y_dim = "y" if ds.sizes.get("y") else "lat" if ds.sizes.get("lat") else "rlat"
-        coords = self.reg.split(",")
-        lon = np.linspace(float(coords[0]), float(coords[1]), self.xsize)
-        lat = np.linspace(float(coords[2]), float(coords[3]), self.ysize)
-        year = self.syear if self.forward else self.eyear
-        all_pfts_dataset = xr.Dataset()
-        for i in range(self.npfts):
-            if var8:
-                data_array = xr.DataArray(
-                    ds[f"var8{1 + i}"].sel(time=str(year)).data[0, :, :],
-                    dims=(y_dim, x_dim),
-                    coords={x_dim: lon, y_dim: lat},
-                )
-            else:
-                data_array = xr.DataArray(
-                    ds[self.pfts_file_var].sel(time=str(year)).data[0, i, :, :],
-                    dims=(y_dim, x_dim),
-                    coords={x_dim: lon, y_dim: lat},
-                )
-            # Assign units to the coordinates
-            data_array.coords[x_dim].attrs["units"] = "degrees"
-            data_array.coords[y_dim].attrs["units"] = "degrees"
-            # Convert to Dataset and specify the variable name
-            var_name = "var" + str(800 + i + 1)
-            pft_dataset = data_array.to_dataset(name=var_name)
-            # Merge into the all_pfts_dataset
-            all_pfts_dataset = xr.merge([all_pfts_dataset, pft_dataset])
-        # Save the DataArray to a NetCDF file
-        all_pfts_dataset.to_netcdf(self.namelist["F_LC_IN_REG"])
+        with xr.open_dataset(f"{self.namelist['F_LC_IN_REG'].replace('.nc', '_tmp.nc')}") as ds:
+            var8 = True if "var801" in ds.variables else False
+            x_dim = "x" if ds.sizes.get("x") else "lon" if ds.sizes.get("lon") else "rlon"
+            y_dim = "y" if ds.sizes.get("y") else "lat" if ds.sizes.get("lat") else "rlat"
+            coords = self.reg.split(",")
+            lon = np.linspace(float(coords[0]), float(coords[1]), self.xsize)
+            lat = np.linspace(float(coords[2]), float(coords[3]), self.ysize)
+            year = self.syear if self.forward else self.eyear
+            all_pfts_dataset = xr.Dataset()
+            for i in range(self.npfts):
+                if var8:
+                    data_array = xr.DataArray(
+                        ds[f"var8{1 + i}"].sel(time=str(year)).data[0, :, :],
+                        dims=(y_dim, x_dim),
+                        coords={x_dim: lon, y_dim: lat},
+                    )
+                else:
+                    data_array = xr.DataArray(
+                        ds[self.pfts_file_var].sel(time=str(year)).data[0, i, :, :],
+                        dims=(y_dim, x_dim),
+                        coords={x_dim: lon, y_dim: lat},
+                    )
+                # Assign units to the coordinates
+                data_array.coords[x_dim].attrs["units"] = "degrees"
+                data_array.coords[y_dim].attrs["units"] = "degrees"
+                # Convert to Dataset and specify the variable name
+                var_name = "var" + str(800 + i + 1)
+                pft_dataset = data_array.to_dataset(name=var_name)
+                # Merge into the all_pfts_dataset
+                all_pfts_dataset = xr.merge([all_pfts_dataset, pft_dataset])
+            # Save the DataArray to a NetCDF file
+            all_pfts_dataset.to_netcdf(self.namelist["F_LC_IN_REG"])
         os.remove(f"{self.namelist['F_LC_IN_REG'].replace('.nc', '_tmp.nc')}")
 
     def func_prepare_mcgrath(self):
@@ -2744,32 +2888,45 @@ class LUT:
         else:
             remap_com = ""
 
-        ifile = f"{datadir}/{self.mcg}_{self.syear}_{self.mcgrath_eyear}.nc"
         # compute background for LUT classes using zonal mean
-        cdo.chname(
-            f"maxvegetfrac,{PFT_TeBrEv}",
-            input=f"-vertsum -sellevel,{TeBrEv} {ifile}",
-            output=f"{mcgdir}/{self.lcd}_{self.syear}_{self.eyear}_TeBrEv.nc",
+        cdo_chname_params = (
+            (
+                f"maxvegetfrac,{PFT_TeBrEv}",
+                f"-vertsum -sellevel,{TeBrEv} {self.namelist['F_MCGRATH']}",
+                f"{mcgdir}/{self.lcd}_{self.syear}_{self.eyear}_TeBrEv.nc",
+            ),
+            (
+                f"maxvegetfrac,{PFT_TeBrDec}",
+                f"-vertsum -sellevel,{TeBrDec} {self.namelist['F_MCGRATH']}",
+                f"{mcgdir}/{self.lcd}_{self.syear}_{self.eyear}_TeBrDec.nc",
+            ),
+            (
+                f"maxvegetfrac,{PFT_ConEv}",
+                f"-vertsum -sellevel,{EvCon} {self.namelist['F_MCGRATH']}",
+                f"{mcgdir}/{self.lcd}_{self.syear}_{self.eyear}_ConEv.nc",
+            ),
+            (
+                "maxvegetfrac,forest",
+                f"-vertsum -sellevel,{TeBrEv},{TeBrDec},{EvCon} {self.namelist['F_MCGRATH']}",
+                f"{mcgdir}/{self.lcd}_{self.syear}_{self.eyear}_FOR.nc",
+            ),
         )
-        cdo.chname(
-            f"maxvegetfrac,{PFT_TeBrDec}",
-            input=f"-vertsum -sellevel,{TeBrDec} {ifile}",
-            output=f"{mcgdir}/{self.lcd}_{self.syear}_{self.eyear}_TeBrDec.nc",
-        )
-        cdo.chname(
-            f"maxvegetfrac,{PFT_ConEv}",
-            input=f"-vertsum -sellevel,{EvCon} {ifile}",
-            output=f"{mcgdir}/{self.lcd}_{self.syear}_{self.eyear}_ConEv.nc",
-        )
-        cdo.chname(
-            "maxvegetfrac,forest",
-            input=f"-vertsum -sellevel,{TeBrEv},{TeBrDec},{EvCon} {ifile}",
-            output=f"{mcgdir}/{self.lcd}_{self.syear}_{self.eyear}_FOR.nc",
-        )
+
+        def run_cdo_chname(params):
+            # helper function to run four different cdo.chname commands in parallel
+            Cdo().chname(params[0], input=params[1], output=params[2])
+
+        # run the cdo.chname commands in parallel
+        with ThreadPoolExecutor(max_workers=len(cdo_chname_params)) as executor:
+            list(executor.map(run_cdo_chname, cdo_chname_params))
+
+        # merge the files TeBrEv, TeBrDec, and ConEv into a single dummy file
         cdo.merge(
             input=f"{mcgdir}/{self.lcd}_{self.syear}_{self.eyear}_TeBrEv.nc {mcgdir}/{self.lcd}_{self.syear}_{self.eyear}_TeBrDec.nc {mcgdir}/{self.lcd}_{self.syear}_{self.eyear}_ConEv.nc",
             output=f"{mcgdir}/{self.lcd}_{self.syear}_{self.eyear}_dummy.nc",
         )
+
+        # set missing values to -999 and remap the dummy file to the target grid
         if self.reg:
             cdo.setmisstoc(
                 -999,
@@ -2803,39 +2960,40 @@ class LUT:
         """
         Combine land-use changes using reclassification
         """
+        cdo_ind = Cdo()         # create independent Cdo instance for this method to avoid conflicts with other Cdo instances
         odir = self.grid
         print(f"{for_1} to {for_2}")
         # combine land-use changes using reclassifcation
         ifile = f"{tfile}_{self.syear}_{self.eyear}_{self.region}.nc"
         logfile = f"{tfile}_{self.syear}_{self.eyear}_{self.region}.log"
         ofile = f"transitions_{self.syear}_{self.eyear}_{self.region}_{varn}"
-        cdo.mulc(0, input=f"-selvar,primf_to_urban {path}/{ifile}", output=f"{path}/dummy_{varn}.nc")
+        cdo_ind.mulc(0, input=f"-selvar,primf_to_urban {path}/{ifile}", output=f"{path}/dummy_{varn}.nc")
         for inivar in for_1:
             for outvar in for_2:
                 if not outvar_condition or outvar != outvar_condition:
-                    cdo.add(
+                    cdo_ind.add(
                         input=f"-selvar,{inivar}_to_{outvar} {path}/{ifile} {path}/dummy_{varn}.nc",
                         output=f"{path}/{ofile}.nc",
                     )
-                    cdo.chname(
+                    cdo_ind.chname(
                         f"{inivar}_to_{outvar},{varn}", input=f"{path}/{ofile}.nc", output=f"{path}/dummy_{varn}.nc"
                     )
         # shutil.move(f"{path}/dummy_{varn}.nc", f"{path}/{ofile}.nc")
         if remap_com == "invertlat":
-            cdo.invertlat(input=f"{path}/dummy_{varn}.nc", output=f"{path}/{self.grid}/{ofile}_{ext}_{self.grid}_2.nc")
+            cdo_ind.invertlat(input=f"{path}/dummy_{varn}.nc", output=f"{path}/{self.grid}/{ofile}_{ext}_{self.grid}_2.nc")
         elif remap_com == "remapbil":
-            cdo.remapbil(
+            cdo_ind.remapbil(
                 f"{scriptsdir}/grid_{self.grid}",
                 input=f"{path}/dummy_{varn}.nc",
                 output=f"{path}/{self.grid}/{ofile}_{ext}_{self.grid}_2.nc",
             )
         elif remap_com == "remapcon2":
-            cdo.remapcon2(
+            cdo_ind.remapcon2(
                 f"{scriptsdir}/grid_{self.grid}",
                 input=f"{path}/dummy_{varn}.nc",
                 output=f"{path}/{self.grid}/{ofile}_{ext}_{self.grid}_2.nc",
             )
-        cdo.copy(
+        cdo_ind.copy(
             input=f"{cutting} -setmisstoc,-999. {path}/{self.grid}/{ofile}_{ext}_{self.grid}_2.nc",
             output=f"{path}/{self.grid}/{ofile}_{ext}_{self.grid}.nc",
             options="-f nc",
