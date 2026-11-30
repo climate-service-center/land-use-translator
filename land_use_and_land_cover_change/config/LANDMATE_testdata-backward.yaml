@@ -3,8 +3,8 @@
 # LUT configuration
 region : "Germany" # region name ("Australasia", "Europe", "Germany", "Global", "NorthAmerica", "WestAfrica")
 forward : False # forward (True) or backward (False) simulation
-backgrd : False # background
-mcgrath : True # mcgrath, only for historical scenario
+backgrd : True # background
+mcgrath : False # mcgrath, only for historical scenario
 addtree : False # addtree, only for future scenarios
 irri : False # irrigation
 syear : 1950 # start year

@@ -56,7 +56,7 @@ def main(config_name: str | None = None, output_file: str | None = None):
     if config_name:
         config = load_configuration(config_name)
     else:
-        # config: Any = load_configuration("LANDMATE_testdata-backward.yaml")
+        config: Any = load_configuration("LANDMATE_testdata-backward.yaml")
         # config: Any = load_configuration("LANDMATE_testdata-forward-rcp70.yaml")
 
         # LANDMATE, global, 10km, historical and future scenarios CMIP6: AIM-ssp370, IMAGE-ssp126, MAGPIE-ssp585, MESSAGE-ssp245.
