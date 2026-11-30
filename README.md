@@ -26,19 +26,21 @@ This Python program generates high-resolution land use and land cover (LULC) dat
 
 To get started with this project, follow these steps:
 
-1. **Change to the projects data directory**:
-
-   ```bash
-   cd land_use_and_land_cover_change/data/
-   ```
-
-2. **Download required data files using `wget`:**
+1. **Download required LUH2 data containing the land use change information to the projects data directory**:
 
    ```bash
    wget --continue --progress=bar --no-check-certificate \
+    --directory-prefix land_use_and_land_cover_change/data/LUH_V2/luh2_v2h \
     "https://luh.umd.edu/LUH2/LUH2_v2h/transitions.nc" \
     "https://luh.umd.edu/LUH2/LUH2_v2h/states.nc" \
     "https://luh.umd.edu/LUH2/LUH2_v2h/management.nc" \
+   ```
+
+2. **Download global background files and exemplary PFT data file:**
+
+   ```bash
+   wget --continue --progress=bar --no-check-certificate \
+    --directory-prefix land_use_and_land_cover_change/data \
     "https://zenodo.org/records/14981619/files/CROB_reg01_Global.nc" \
     "https://zenodo.org/records/14981619/files/FORB_reg01_Global.nc" \
     "https://zenodo.org/records/14981619/files/GRAB_reg01_Global.nc" \
@@ -52,7 +54,7 @@ These files will be downloaded and saved in `data` directory.
 3. **Run the program from the directory _land_use_and_land_cover_change_:**
 
 ```bash
-cd ..
+cd land_use_and_land_cover_change
 python main.py
 ```
 
