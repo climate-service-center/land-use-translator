@@ -34,7 +34,7 @@ path_file_backshr : null # file path to background shrub file covering only cons
 path_file_backfor : null # file path to background forest file covering only considered region. if provided, regional file is used directly without further preprocessing
 path_file_backcro : null # file path to background cropland file covering only considered region. if provided, regional file is used directly without further preprocessing
 path_file_backurb : null # file path to background urban file covering only considered region. if provided, regional file is used directly without further preprocessing
-path_file_mcgrath : "$LUT_DATA_DIR/data/MCGRATH/combined_species_mtc_1950_2015_ForestBckgrdMcGrath_reg01_Germany.nc" # file path to McGrath forest fraction file, only for historical scenario
+path_file_mcgrath : null # file path to McGrath forest fraction file, only for historical scenario
 path_file_lsm : null # file path to LSM file
 rcm_lsm_var : "BLA" # variable name in the LSM file
 pfts_file_var : "landCoverFrac" # variable name in the PFT file

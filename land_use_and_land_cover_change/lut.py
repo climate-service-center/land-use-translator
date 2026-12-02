@@ -2362,6 +2362,52 @@ class LUT:
             lat_res = abs(float(ds[lat_name].values[1] - ds[lat_name].values[0])) if ds[lat_name].values.size > 1 else None
         return lon_res, lat_res
 
+    def _get_setgrid_operator(self, file, cdo_ind):
+        """
+        Returns the cdo operator string "-setgrid,<gridfile> " needed to geo-reference `file`, or "" if
+        `file` already has a geo-referenced grid.
+
+        If the grid of `file` is generic (no coordinates), the grid description file in `scriptsdir`
+        whose xsize and ysize match the data is chosen. If several match, the one whose name appears
+        in the file name is preferred (e.g. "reg01_Global" in "GRAB_reg01_Global.nc").
+        """
+        # parse the description of the first grid in the file
+        griddes = {}
+        for line in cdo_ind.griddes(input=file, options="-s"):
+            if line.startswith("# gridID") and griddes:
+                break  # only the first grid is relevant, all variables of the background files share it
+            if "=" in line:
+                key, value = line.split("=", 1)
+                griddes[key.strip()] = value.strip()
+
+        if griddes.get("gridtype") != "generic":
+            return ""  # file is already geo-referenced, no setgrid needed
+
+        xsize, ysize = griddes.get("xsize"), griddes.get("ysize")
+        candidates = []
+        for grid_file in sorted(Path(scriptsdir).glob("grid_*")):
+            grid_info = {}
+            with open(grid_file) as f:
+                for line in f:
+                    if "=" in line:
+                        key, value = line.split("=", 1)
+                        grid_info[key.strip()] = value.strip()
+            if grid_info.get("xsize") == xsize and grid_info.get("ysize") == ysize:
+                candidates.append(grid_file)
+
+        if len(candidates) > 1:
+            # prefer grid files whose name (without the "grid_" prefix) is part of the data file name
+            by_name = [g for g in candidates if g.name.removeprefix("grid_") in Path(file).name]
+            candidates = by_name or candidates
+        if len(candidates) != 1:
+            found = ", ".join(g.name for g in candidates) if candidates else "none"
+            raise ValueError(
+                f"{file} has no geo-referencing (generic grid with {xsize}x{ysize} points) and no unique "
+                f"matching grid description was found in {scriptsdir} (matches: {found}). Please add a "
+                f"grid description file 'grid_<name>' for this file to {scriptsdir}."
+            )
+        return f"-setgrid,{candidates[0]} "
+
     def func_prepare_backgr_files(self):
         """
         Prepare background files needed for the LUT, i.e., if the parameter `backgrd` is set to True in the configuration.
@@ -2392,21 +2438,16 @@ class LUT:
             source_file = self.namelist[namelist_key]               # path to background file as given by self.namelist
             target_file = source_file.replace(".nc", "-roi.nc")     # path to cropped background file, to be used in the calculations
 
-            # check if custom background file was provided. If not, use default file.
-            if self.namelist[namelist_key] is None:
-                # if a path to a custom background file is not provided, it falls back to the default source file. in this case, add the grid to the default file because the published versions do not contain a grid. 
-                cdo_ind.setgrid(
-                    f"{scriptsdir}/grid_reg01_Global",
-                    input=source_file,
-                    output=source_file,
-                )
+            # the published background files carry no coordinates (generic grid), so a matching grid description has to be attached.
+            # files that are already geo-referenced are used as they are.
+            setgrid_op = self._get_setgrid_operator(source_file, cdo_ind)
 
             # select the corresponding subset of the source file and check its resolution against the target grid resolution
             print(f"Select the region of interest from the {prefix} background file.")
             # unclear if step makes sense if the geo-information cannot retrieved.
             cdo_ind.sellonlatbox(
                 self.reg, # self.reg stores the region extent given as lon and lat
-                input=f"-setgrid,{scriptsdir}/grid_{self.grid} -selvar,{varlist} {source_file}",
+                input=f"{setgrid_op}-selvar,{varlist} {source_file}",
                 output=target_file,
             )
             
@@ -2482,7 +2523,7 @@ class LUT:
             for future in futures:
                 future.result()
         elapsed_time = time.perf_counter() - start_time
-        print(f"Preparation of background files execution time: {elapsed_time:.3f} s")
+        print(f"Preparation of background files execution time: {elapsed_time:.2f} s")
 
 
     def func_prepare_luh2_data(self):
